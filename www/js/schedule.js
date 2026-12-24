@@ -173,10 +173,12 @@ export function ledger(c) {
       grow(periodsAt(c, e.day));
       bal = Math.max(0, bal - e.amount);
       events.push({ day: e.day, amount: e.amount, extra: e.i, effect: e.effect, balance: bal });
-      if (bal <= 1e-6) { n = k; break; }
+      // ei++ first: break skips the loop's own increment, and the trailing loop would list this extra again (#110).
+      if (bal <= 1e-6) { n = k; ei++; break; }
       const atStart = bal / Math.pow(1 + r, pos - (k - 1)); // as if one period before instalment k
       if (e.effect === 'payment') amt = annuity(r, n - k, atStart);
-      else n = k + nper(r, atStart, amt);
+      // Never longer than before: the advance's balance can sit a few pence above the rounded instalments' value (#110).
+      else n = Math.min(n, k + nper(r, atStart, amt));
     }
     if (k >= n) break;
     grow(k);
