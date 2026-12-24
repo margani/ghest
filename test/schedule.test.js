@@ -453,3 +453,10 @@ test('a "shorter term" extra never adds instalments, even on an advance loan (#1
   const today = D('2025-09-15');
   assert.ok(status(c, today).remaining <= status(ukAdvance, today).remaining);
 });
+
+test('an advance loan shows the same figures before and after a harmless extra (#112)', () => {
+  const today = D('2025-09-15');
+  const plain = status(ukAdvance, today);
+  const withExtra = status({ ...ukAdvance, extra: [{ on: '2030-01-01', amount: 1, effect: 'term' }] }, today);
+  for (const k of ['remaining', 'owed', 'principal', 'end']) near(plain[k], withExtra[k], 1e-9);
+});
