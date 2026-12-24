@@ -191,6 +191,8 @@ export function ledger(c) {
     const pay = k === n - 1 ? bal : Math.min(amt, bal);
     bal -= pay;
     events.push({ day, amount: pay, k, balance: bal });
+    // An advance below the instalments' value runs out early: no zero instalments after that (#112).
+    if (bal <= 1e-6 && k < n - 1) n = k + 1;
   }
   // Extras after the last instalment change nothing left to pay, but still belong in the list.
   for (; ei < extras.length; ei++) events.push({ day: extras[ei].day, amount: extras[ei].amount, extra: extras[ei].i, effect: extras[ei].effect, balance: 0 });
