@@ -114,9 +114,15 @@ function simulate(b, r, p) {
   return { interest, periods };
 }
 
+/**
+ * The ledger starts from the advance (#54) and replays extras; the plain schedule knows neither. A loan
+ * with either goes through the ledger, or adding the first extra would shift owed and the end date (#112).
+ */
+function fromLedger(c) { return !!(c.extra?.length || (c.borrowed && c.borrowedOn)); }
+
 /** Everything the UI shows for one commitment on `todayN`. */
 export function status(c, todayN) {
-  if (c.extra?.length) return ledgerStatus(c, todayN);
+  if (fromLedger(c)) return ledgerStatus(c, todayN);
   const paid = paidCount(c, todayN);
   const remaining = c.total - paid;
   const r = periodicRate(c.apr, c.frequency);
@@ -219,7 +225,7 @@ function ledgerStatus(c, todayN) {
 
 /** Payments made by `todayN`, newest first: instalments (automatic) and extra repayments (`extra` = its index). */
 export function payments(c, todayN) {
-  const events = c.extra?.length
+  const events = fromLedger(c)
     ? ledger(c).events
     : Array.from({ length: paidCount(c, todayN) }, (_, k) => ({ day: paymentDay(c, k), amount: c.amount, k }));
   return events.filter(e => e.day <= todayN).reverse();
