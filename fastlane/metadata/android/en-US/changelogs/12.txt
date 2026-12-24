@@ -1,0 +1,3 @@
+- Fixed an extra repayment that pays off a loan being listed twice.
+- Fixed a "shorter term" extra repayment sometimes adding an instalment to a loan with an advance.
+- Loans with an advance now show the same figures before and after adding an extra repayment.
