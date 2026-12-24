@@ -460,3 +460,12 @@ test('an advance loan shows the same figures before and after a harmless extra (
   const withExtra = status({ ...ukAdvance, extra: [{ on: '2030-01-01', amount: 1, effect: 'term' }] }, today);
   for (const k of ['remaining', 'owed', 'principal', 'end']) near(plain[k], withExtra[k], 1e-9);
 });
+
+test('an advance smaller than the instalments are worth ends the loan early, with no zero instalments (#112)', () => {
+  const c = { amount: 100, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 12, apr: 5, first: '2025-01-01', borrowed: 500, borrowedOn: '2024-12-01' };
+  const today = D('2025-01-15');
+  const plain = status(c, today);
+  const withExtra = status({ ...c, extra: [{ on: '2025-01-10', amount: 0.01, effect: 'term' }] }, today);
+  assert.ok(ledger(c).events.every(e => e.amount > 0));
+  assert.equal(plain.remaining, withExtra.remaining);
+});
