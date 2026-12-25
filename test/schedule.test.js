@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CALENDARS, dayFromISO as D, isoFromDay as iso, weekday } from '../www/js/calendars.js';
 import {
-  firstFromStart, firstFromRemaining, paymentDay, paidCount, status, lumpSum, allocate, payoff, periodicRate, presentValue, payments,
+  firstFromStart, firstFromRemaining, paymentDay, paidCount, status, lumpSum, allocate, payoff, periodicRate, presentValue, payments, ledger,
 } from '../www/js/schedule.js';
 
 const dates = (c, n) => Array.from({ length: n }, (_, k) => iso(paymentDay(c, k)));
@@ -438,4 +438,34 @@ test('lump sum: just under the payoff saves just under what settling does, and m
     assert.ok(r.saved > prev, `${x}: ${r.saved}`);
     prev = r.saved;
   }
+});
+
+test('an extra repayment that clears the loan is listed once (#110)', () => {
+  const c = { amount: 100, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 10, apr: null, first: '2025-01-01',
+    extra: [{ on: '2025-02-10', amount: 800, effect: 'term' }] };
+  const extras = ledger(c).events.filter(e => e.extra != null);
+  assert.equal(extras.length, 1);
+  assert.equal(payments(c, D('2025-03-01')).filter(e => e.extra != null).length, 1);
+});
+
+test('a "shorter term" extra never adds instalments, even on an advance loan (#110)', () => {
+  const c = { ...ukAdvance, extra: [{ on: '2025-09-10', amount: 0.01, effect: 'term' }] };
+  const today = D('2025-09-15');
+  assert.ok(status(c, today).remaining <= status(ukAdvance, today).remaining);
+});
+
+test('an advance loan shows the same figures before and after a harmless extra (#112)', () => {
+  const today = D('2025-09-15');
+  const plain = status(ukAdvance, today);
+  const withExtra = status({ ...ukAdvance, extra: [{ on: '2030-01-01', amount: 1, effect: 'term' }] }, today);
+  for (const k of ['remaining', 'owed', 'principal', 'end']) near(plain[k], withExtra[k], 1e-9);
+});
+
+test('an advance smaller than the instalments are worth ends the loan early, with no zero instalments (#112)', () => {
+  const c = { amount: 100, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 12, apr: 5, first: '2025-01-01', borrowed: 500, borrowedOn: '2024-12-01' };
+  const today = D('2025-01-15');
+  const plain = status(c, today);
+  const withExtra = status({ ...c, extra: [{ on: '2025-01-10', amount: 0.01, effect: 'term' }] }, today);
+  assert.ok(ledger(c).events.every(e => e.amount > 0));
+  assert.equal(plain.remaining, withExtra.remaining);
 });

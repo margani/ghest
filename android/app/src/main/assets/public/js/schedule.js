@@ -114,9 +114,15 @@ function simulate(b, r, p) {
   return { interest, periods };
 }
 
+/**
+ * The ledger starts from the advance (#54) and replays extras; the plain schedule knows neither. A loan
+ * with either goes through the ledger, or adding the first extra would shift owed and the end date (#112).
+ */
+function fromLedger(c) { return !!(c.extra?.length || (c.borrowed && c.borrowedOn)); }
+
 /** Everything the UI shows for one commitment on `todayN`. */
 export function status(c, todayN) {
-  if (c.extra?.length) return ledgerStatus(c, todayN);
+  if (fromLedger(c)) return ledgerStatus(c, todayN);
   const paid = paidCount(c, todayN);
   const remaining = c.total - paid;
   const r = periodicRate(c.apr, c.frequency);
@@ -173,16 +179,20 @@ export function ledger(c) {
       grow(periodsAt(c, e.day));
       bal = Math.max(0, bal - e.amount);
       events.push({ day: e.day, amount: e.amount, extra: e.i, effect: e.effect, balance: bal });
-      if (bal <= 1e-6) { n = k; break; }
+      // ei++ first: break skips the loop's own increment, and the trailing loop would list this extra again (#110).
+      if (bal <= 1e-6) { n = k; ei++; break; }
       const atStart = bal / Math.pow(1 + r, pos - (k - 1)); // as if one period before instalment k
       if (e.effect === 'payment') amt = annuity(r, n - k, atStart);
-      else n = k + nper(r, atStart, amt);
+      // Never longer than before: the advance's balance can sit a few pence above the rounded instalments' value (#110).
+      else n = Math.min(n, k + nper(r, atStart, amt));
     }
     if (k >= n) break;
     grow(k);
     const pay = k === n - 1 ? bal : Math.min(amt, bal);
     bal -= pay;
     events.push({ day, amount: pay, k, balance: bal });
+    // An advance below the instalments' value runs out early: no zero instalments after that (#112).
+    if (bal <= 1e-6 && k < n - 1) n = k + 1;
   }
   // Extras after the last instalment change nothing left to pay, but still belong in the list.
   for (; ei < extras.length; ei++) events.push({ day: extras[ei].day, amount: extras[ei].amount, extra: extras[ei].i, effect: extras[ei].effect, balance: 0 });
@@ -217,7 +227,7 @@ function ledgerStatus(c, todayN) {
 
 /** Payments made by `todayN`, newest first: instalments (automatic) and extra repayments (`extra` = its index). */
 export function payments(c, todayN) {
-  const events = c.extra?.length
+  const events = fromLedger(c)
     ? ledger(c).events
     : Array.from({ length: paidCount(c, todayN) }, (_, k) => ({ day: paymentDay(c, k), amount: c.amount, k }));
   return events.filter(e => e.day <= todayN).reverse();
