@@ -1,0 +1,1 @@
+• Web app: Export works again in Android browsers, by downloading the file.
