@@ -469,3 +469,19 @@ test('an advance smaller than the instalments are worth ends the loan early, wit
   assert.ok(ledger(c).events.every(e => e.amount > 0));
   assert.equal(plain.remaining, withExtra.remaining);
 });
+
+// Without a rate the advance says nothing about the schedule: a gap to the instalments' sum is a
+// charge nobody entered as APR. It dropped instalments, or piled them onto the last one (#132).
+test('without APR the amount borrowed changes nothing, with or without extras (#132)', () => {
+  const base = { amount: 100, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 12, first: '2026-07-01' };
+  const today = D('2026-12-27');
+  const extra = [{ on: '2026-12-10', amount: 100, effect: 'term' }];
+  for (const apr of [null, 0]) for (const borrowed of [1000, 1500]) for (const more of [{}, { extra }]) {
+    const plain = { ...base, apr, ...more };
+    const c = { ...plain, borrowed, borrowedOn: '2026-06-01' };
+    assert.deepEqual(status(c, today), status(plain, today));
+    assert.deepEqual(payments(c, D('2027-12-01')), payments(plain, D('2027-12-01')));
+  }
+  const s = status({ ...base, apr: null, borrowed: 1000, borrowedOn: '2026-06-01' }, today);
+  assert.deepEqual([s.total, s.remaining, s.owed], [12, 6, 600]);
+});
