@@ -48,8 +48,14 @@ export async function exportFile(doc, todayISO) {
   // Mobile browsers: hand the file to the share sheet, like the Android app does.
   const file = new File([data], name, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
-    await navigator.share({ files: [file], title: name });
-    return;
+    try {
+      await navigator.share({ files: [file], title: name });
+      return;
+    } catch (err) {
+      // Chrome refuses to share .json files although canShare() allowed it (#125), so download
+      // instead. A cancelled share sheet is the user's choice, not a reason to download.
+      if (err.name === 'AbortError') throw err;
+    }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
