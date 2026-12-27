@@ -118,7 +118,13 @@ function simulate(b, r, p) {
  * The ledger starts from the advance (#54) and replays extras; the plain schedule knows neither. A loan
  * with either goes through the ledger, or adding the first extra would shift owed and the end date (#112).
  */
-function fromLedger(c) { return !!(c.extra?.length || (c.borrowed && c.borrowedOn)); }
+function fromLedger(c) { return !!(c.extra?.length || fromAdvance(c)); }
+
+/**
+ * The advance only matters with interest. Without a rate, a gap between it and the instalments is a
+ * charge not entered as APR, still owed: a ledger at rate 0 dropped those instalments (#132).
+ */
+function fromAdvance(c) { return !!(c.apr && c.borrowed && c.borrowedOn); }
 
 /** Everything the UI shows for one commitment on `todayN`. */
 export function status(c, todayN) {
@@ -158,7 +164,7 @@ function nper(r, bal, amt) {
 
 /**
  * The loan as a ledger, for commitments with extra repayments (#75): the advance on its date (or,
- * without one, the schedule's value one period before payment #0), interest at the periodic rate
+ * without one or without APR, the schedule's value one period before payment #0), interest at the periodic rate
  * on the payment grid, and every instalment and extra repayment taken off in date order. An extra
  * on an instalment's day counts after it. Instalment and count change as each extra's `effect` says;
  * the last instalment clears what is left. Returns every event with the balance after it.
@@ -167,7 +173,7 @@ export function ledger(c) {
   const r = periodicRate(c.apr, c.frequency);
   const extras = (c.extra || []).map((e, i) => ({ ...e, i, day: dayFromISO(e.on) })).sort((a, b) => a.day - b.day || a.i - b.i);
   let pos = -1, bal = presentValue(r, c.total, c.amount);
-  if (c.borrowed && c.borrowedOn) { pos = periodsAt(c, dayFromISO(c.borrowedOn)); bal = c.borrowed; }
+  if (fromAdvance(c)) { pos = periodsAt(c, dayFromISO(c.borrowedOn)); bal = c.borrowed; }
   const start = { pos, balance: bal };
   let amt = c.amount, n = c.total, ei = 0;
   const events = [];
