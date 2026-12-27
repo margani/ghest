@@ -1,0 +1,1 @@
+• Fixed: a loan with an amount borrowed and no APR no longer loses instalments.
