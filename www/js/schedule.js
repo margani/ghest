@@ -115,20 +115,15 @@ function simulate(b, r, p) {
 }
 
 /**
- * The ledger starts from the advance (#54) and replays extras; the plain schedule knows neither. A loan
- * with either goes through the ledger, or adding the first extra would shift owed and the end date (#112).
- */
-function fromLedger(c) { return !!(c.extra?.length || fromAdvance(c)); }
-
-/**
- * The advance only matters with interest. Without a rate, a gap between it and the instalments is a
- * charge not entered as APR, still owed: a ledger at rate 0 dropped those instalments (#132).
+ * The advance (#54) sets the payoff figure only; what is left always follows the instalments, as the
+ * lender shows it. Starting the balance from the advance put an early payout's interest on the last
+ * instalment (#136). Without a rate the advance means nothing (#132).
  */
 function fromAdvance(c) { return !!(c.apr && c.borrowed && c.borrowedOn); }
 
 /** Everything the UI shows for one commitment on `todayN`. */
 export function status(c, todayN) {
-  if (fromLedger(c)) return ledgerStatus(c, todayN);
+  if (c.extra?.length) return ledgerStatus(c, todayN);
   const paid = paidCount(c, todayN);
   const remaining = c.total - paid;
   const r = periodicRate(c.apr, c.frequency);
@@ -163,8 +158,8 @@ function nper(r, bal, amt) {
 }
 
 /**
- * The loan as a ledger, for commitments with extra repayments (#75): the advance on its date (or,
- * without one or without APR, the schedule's value one period before payment #0), interest at the periodic rate
+ * The loan as a ledger, for commitments with extra repayments (#75): the schedule's value one period
+ * before payment #0, interest at the periodic rate
  * on the payment grid, and every instalment and extra repayment taken off in date order. An extra
  * on an instalment's day counts after it. Instalment and count change as each extra's `effect` says;
  * the last instalment clears what is left. Returns every event with the balance after it.
@@ -173,7 +168,6 @@ export function ledger(c) {
   const r = periodicRate(c.apr, c.frequency);
   const extras = (c.extra || []).map((e, i) => ({ ...e, i, day: dayFromISO(e.on) })).sort((a, b) => a.day - b.day || a.i - b.i);
   let pos = -1, bal = presentValue(r, c.total, c.amount);
-  if (fromAdvance(c)) { pos = periodsAt(c, dayFromISO(c.borrowedOn)); bal = c.borrowed; }
   const start = { pos, balance: bal };
   let amt = c.amount, n = c.total, ei = 0;
   const events = [];
@@ -189,7 +183,7 @@ export function ledger(c) {
       if (bal <= 1e-6) { n = k; ei++; break; }
       const atStart = bal / Math.pow(1 + r, pos - (k - 1)); // as if one period before instalment k
       if (e.effect === 'payment') amt = annuity(r, n - k, atStart);
-      // Never longer than before: the advance's balance can sit a few pence above the rounded instalments' value (#110).
+      // Never longer than before (#110).
       else n = Math.min(n, k + nper(r, atStart, amt));
     }
     if (k >= n) break;
@@ -197,7 +191,7 @@ export function ledger(c) {
     const pay = k === n - 1 ? bal : Math.min(amt, bal);
     bal -= pay;
     events.push({ day, amount: pay, k, balance: bal });
-    // An advance below the instalments' value runs out early: no zero instalments after that (#112).
+    // No zero instalments once the balance is gone (#112).
     if (bal <= 1e-6 && k < n - 1) n = k + 1;
   }
   // Extras after the last instalment change nothing left to pay, but still belong in the list.
@@ -233,7 +227,7 @@ function ledgerStatus(c, todayN) {
 
 /** Payments made by `todayN`, newest first: instalments (automatic) and extra repayments (`extra` = its index). */
 export function payments(c, todayN) {
-  const events = fromLedger(c)
+  const events = c.extra?.length
     ? ledger(c).events
     : Array.from({ length: paidCount(c, todayN) }, (_, k) => ({ day: paymentDay(c, k), amount: c.amount, k }));
   return events.filter(e => e.day <= todayN).reverse();
@@ -260,12 +254,16 @@ export function lumpSum(c, todayN, lump) {
   }
   const x = lump - po.due;
   if (x <= 1e-9) return { applied: lump, settles: false, saved: 0, periodsCut: 0, monthsCut: 0, newEnd: s.end };
-  const s2 = status({ ...c, extra: [...(c.extra || []), { on: isoFromDay(settle), amount: x, effect: 'term' }] }, todayN);
+  // The ledger runs on the instalments, the payoff on the advance (#136): take the same share of each,
+  // or a sum just short of the payoff cleared the ledger while the loan was still open.
+  const byInstalments = payoff({ ...c, borrowed: null, borrowedOn: null }, todayN, days);
+  const share = (byInstalments.amount - byInstalments.due) / (po.amount - po.due);
+  const s2 = status({ ...c, extra: [...(c.extra || []), { on: isoFromDay(settle), amount: x * share, effect: 'term' }] }, todayN);
   const cut = s.remaining - s2.remaining;
   return {
     applied: lump,
     settles: false,
-    saved: s.owed - s2.owed - x,
+    saved: Math.min(po.saved, s.owed - s2.owed - x), // never more than settling: pennies of scaling
     periodsCut: cut,
     monthsCut: monthsBetween(c.frequency, cut, s2.end, s.end),
     newEnd: s2.end,
@@ -317,8 +315,15 @@ export function payoff(c, todayN, extraDays = 0) {
     const due = amount;
     const open = events.some(e => e.day > settle && e.k != null);
     if (open) {
-      const [from, bal] = !last ? [start.pos, start.balance] : [last.k != null ? last.k : periodsAt(c, last.day), last.balance];
-      amount += bal * Math.pow(1 + s.rate, periodsAt(c, settle) - from);
+      const at = periodsAt(c, settle), grow = periods => Math.pow(1 + s.rate, periods);
+      const pos = e => (e.k != null ? e.k : periodsAt(c, e.day));
+      if (fromAdvance(c)) {
+        // The advance, less everything paid by then, each with its interest to the settlement date.
+        const paid = events.filter(e => e.day <= settle).reduce((a, e) => a + e.amount * grow(at - pos(e)), 0);
+        amount += Math.max(0, c.borrowed * grow(at - periodsAt(c, dayFromISO(c.borrowedOn))) - paid);
+      } else {
+        amount += last ? last.balance * grow(at - pos(last)) : start.balance * grow(at - start.pos);
+      }
     }
     return { amount, saved: s.owed - amount, due, dueCount };
   }
@@ -327,12 +332,13 @@ export function payoff(c, todayN, extraDays = 0) {
   if (due < c.total) {
     const at = periodsAt(c, settle);
     const grow = periods => Math.pow(1 + s.rate, periods);
-    if (c.borrowed && c.borrowedOn) {
+    if (fromAdvance(c)) {
       // The regulations start from the advance on its real date. Lenders often pay out more than
       // a period before the first instalment, which was priced for exactly one, so rebuilding the
       // balance from the instalments came out ~£79 under a real quote; this matched it to the penny (#54).
-      amount += c.borrowed * grow(at - periodsAt(c, dayFromISO(c.borrowedOn)));
-      for (let k = 0; k < due; k++) amount -= c.amount * grow(at - k);
+      let bal = c.borrowed * grow(at - periodsAt(c, dayFromISO(c.borrowedOn)));
+      for (let k = 0; k < due; k++) bal -= c.amount * grow(at - k);
+      amount += Math.max(0, bal);
     } else {
       amount += presentValue(s.rate, c.total - due, c.amount) * grow(at - (due - 1));
     }

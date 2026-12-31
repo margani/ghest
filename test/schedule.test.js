@@ -461,13 +461,43 @@ test('an advance loan shows the same figures before and after a harmless extra (
   for (const k of ['remaining', 'owed', 'principal', 'end']) near(plain[k], withExtra[k], 1e-9);
 });
 
-test('an advance smaller than the instalments are worth ends the loan early, with no zero instalments (#112)', () => {
+// Paid out early, the advance with its interest is worth more than the instalments. The ledger put
+// that on the last instalment, so "left" was above what the lender shows (#136).
+const earlyPayout = { amount: 200, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 48, apr: 9, first: '2025-03-01' };
+
+test('the amount borrowed changes the payoff only, not what is left (#136)', () => {
+  const today = D('2026-06-15');
+  const c = { ...earlyPayout, borrowed: 8091, borrowedOn: '2025-01-15' };
+  assert.deepEqual(status(c, today), status(earlyPayout, today));
+  near(status(c, today).owed, 32 * 200);
+  assert.deepEqual(payments(c, today), payments(earlyPayout, today));
+  assert.ok(payoff(c, today, 58).amount > payoff(earlyPayout, today, 58).amount);
+  near(payoff(c, today, 58).saved, status(c, today).owed - payoff(c, today, 58).amount, 1e-9);
+});
+
+test('a tiny extra on an advance loan moves neither what is left nor the payoff (#112, #136)', () => {
+  const today = D('2026-06-15');
+  const c = { ...earlyPayout, borrowed: 8091, borrowedOn: '2025-01-15' };
+  const x = { ...c, extra: [{ on: '2026-06-10', amount: 0.01, effect: 'term' }] };
+  near(status(x, today).owed, status(c, today).owed, 0.02);
+  near(payoff(x, today, 58).amount, payoff(c, today, 58).amount, 0.02);
+});
+
+test('a sum short of the payoff never clears an early-payout loan in the lump-sum preview (#136)', () => {
+  const today = D('2026-06-15');
+  const c = { ...earlyPayout, borrowed: 8091, borrowedOn: '2025-01-15', settleDays: 58 };
+  const po = payoff(c, today, 58);
+  const r = lumpSum(c, today, po.amount - 5);
+  assert.ok(!r.settles);
+  assert.ok(r.periodsCut < status(c, today).remaining - po.dueCount, String(r.periodsCut));
+  assert.ok(r.saved <= po.saved, `${r.saved} vs ${po.saved}`);
+});
+
+test('an advance smaller than the instalments are worth leaves them all owed, and no negative payoff (#136)', () => {
   const c = { amount: 100, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 12, apr: 5, first: '2025-01-01', borrowed: 500, borrowedOn: '2024-12-01' };
-  const today = D('2025-01-15');
-  const plain = status(c, today);
-  const withExtra = status({ ...c, extra: [{ on: '2025-01-10', amount: 0.01, effect: 'term' }] }, today);
-  assert.ok(ledger(c).events.every(e => e.amount > 0));
-  assert.equal(plain.remaining, withExtra.remaining);
+  assert.equal(status(c, D('2025-01-15')).remaining, 11);
+  const today = D('2025-08-15');
+  for (const x of [c, { ...c, extra: [{ on: '2025-08-10', amount: 0.01, effect: 'term' }] }]) assert.ok(payoff(x, today, 0).amount >= 0);
 });
 
 // Without a rate the advance says nothing about the schedule: a gap to the instalments' sum is a
