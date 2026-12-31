@@ -163,6 +163,8 @@ function nper(r, bal, amt) {
  * on the payment grid, and every instalment and extra repayment taken off in date order. An extra
  * on an instalment's day counts after it. Instalment and count change as each extra's `effect` says;
  * the last instalment clears what is left. Returns every event with the balance after it.
+ * On an advance loan an extra is paid against the lender's balance (from the advance), so it takes the
+ * same share off this ledger: covering that balance closes the loan, anything less does not (#136).
  */
 export function ledger(c) {
   const r = periodicRate(c.apr, c.frequency);
@@ -171,13 +173,23 @@ export function ledger(c) {
   const start = { pos, balance: bal };
   let amt = c.amount, n = c.total, ei = 0;
   const events = [];
+  let adv = fromAdvance(c) ? c.borrowed : null, advPos = adv == null ? 0 : periodsAt(c, dayFromISO(c.borrowedOn));
   const grow = to => { bal *= Math.pow(1 + r, to - pos); pos = to; };
+  const advPay = (to, amount) => { if (adv != null) { adv = adv * Math.pow(1 + r, to - advPos) - amount; advPos = to; } };
   for (let k = 0; k < n; k++) {
     const day = paymentDay(c, k);
     for (; ei < extras.length && extras[ei].day < day; ei++) {
       const e = extras[ei];
       grow(periodsAt(c, e.day));
-      bal = Math.max(0, bal - e.amount);
+      let off = e.amount;
+      if (adv != null) {
+        advPay(pos, 0);
+        const due = Math.min(adv, amt * (n - k)); // never more than the instalments still to come
+        // An advance already repaid (far below the instalments' value) says nothing: take the sum as it is.
+        if (due > 0) off = e.amount >= due - 1e-6 ? bal : e.amount * (bal / due);
+        adv -= e.amount;
+      }
+      bal = Math.max(0, bal - off);
       events.push({ day: e.day, amount: e.amount, extra: e.i, effect: e.effect, balance: bal });
       // ei++ first: break skips the loop's own increment, and the trailing loop would list this extra again (#110).
       if (bal <= 1e-6) { n = k; ei++; break; }
@@ -190,6 +202,7 @@ export function ledger(c) {
     grow(k);
     const pay = k === n - 1 ? bal : Math.min(amt, bal);
     bal -= pay;
+    advPay(k, pay);
     events.push({ day, amount: pay, k, balance: bal });
     // No zero instalments once the balance is gone (#112).
     if (bal <= 1e-6 && k < n - 1) n = k + 1;
@@ -254,16 +267,12 @@ export function lumpSum(c, todayN, lump) {
   }
   const x = lump - po.due;
   if (x <= 1e-9) return { applied: lump, settles: false, saved: 0, periodsCut: 0, monthsCut: 0, newEnd: s.end };
-  // The ledger runs on the instalments, the payoff on the advance (#136): take the same share of each,
-  // or a sum just short of the payoff cleared the ledger while the loan was still open.
-  const byInstalments = payoff({ ...c, borrowed: null, borrowedOn: null }, todayN, days);
-  const share = (byInstalments.amount - byInstalments.due) / (po.amount - po.due);
-  const s2 = status({ ...c, extra: [...(c.extra || []), { on: isoFromDay(settle), amount: x * share, effect: 'term' }] }, todayN);
+  const s2 = status({ ...c, extra: [...(c.extra || []), { on: isoFromDay(settle), amount: x, effect: 'term' }] }, todayN);
   const cut = s.remaining - s2.remaining;
   return {
     applied: lump,
     settles: false,
-    saved: Math.min(po.saved, s.owed - s2.owed - x), // never more than settling: pennies of scaling
+    saved: Math.max(0, Math.min(po.saved, s.owed - s2.owed - x)),
     periodsCut: cut,
     monthsCut: monthsBetween(c.frequency, cut, s2.end, s.end),
     newEnd: s2.end,
@@ -325,6 +334,7 @@ export function payoff(c, todayN, extraDays = 0) {
         amount += last ? last.balance * grow(at - pos(last)) : start.balance * grow(at - start.pos);
       }
     }
+    amount = Math.min(amount, s.owed);
     return { amount, saved: s.owed - amount, due, dueCount };
   }
   const due = paidCount(c, settle); // payments made by the settlement date
@@ -343,6 +353,8 @@ export function payoff(c, todayN, extraDays = 0) {
       amount += presentValue(s.rate, c.total - due, c.amount) * grow(at - (due - 1));
     }
   }
+  // Late in an early-paid-out loan the regulations' sum passes the instalments left; nobody settles for more.
+  amount = Math.min(amount, s.owed);
   return { amount, saved: s.owed - amount, due: (due - s.paid) * c.amount, dueCount: due - s.paid };
 }
 

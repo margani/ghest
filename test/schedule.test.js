@@ -493,6 +493,26 @@ test('a sum short of the payoff never clears an early-payout loan in the lump-su
   assert.ok(r.saved <= po.saved, `${r.saved} vs ${po.saved}`);
 });
 
+// A recorded repayment must close the loan exactly when it covers the payoff, early payout or late.
+test('a recorded extra clears an advance loan only when it covers the payoff (#136)', () => {
+  const today = D('2026-06-15');
+  for (const borrowedOn of ['2024-09-01', '2025-01-15', '2025-02-20']) for (const effect of ['term', 'payment']) {
+    const c = { ...earlyPayout, borrowed: 8091, borrowedOn };
+    const po = payoff(c, today, 0).amount;
+    const after = amount => status({ ...c, extra: [{ on: '2026-06-15', amount, effect }] }, today);
+    assert.ok(after(po).done, `${borrowedOn} ${effect}: paid in full, ${after(po).owed} left`);
+    assert.ok(!after(po - 10).done, `${borrowedOn} ${effect}: 10 short, shown finished`);
+  }
+});
+
+test('the payoff is never above what is left, so nothing is ever saved backwards (#136)', () => {
+  const c = { ...earlyPayout, borrowed: 8091, borrowedOn: '2025-01-15', settleDays: 58 };
+  const today = D('2028-06-15');
+  const po = payoff(c, today, 58);
+  assert.ok(po.amount <= status(c, today).owed && po.saved >= 0, `${po.amount} ${po.saved}`);
+  for (const x of [500, 1000, po.amount]) assert.ok(lumpSum(c, today, x).saved >= 0, String(x));
+});
+
 test('an advance smaller than the instalments are worth leaves them all owed, and no negative payoff (#136)', () => {
   const c = { amount: 100, frequency: 'monthly', calendar: 'gregorian', payDay: 1, total: 12, apr: 5, first: '2025-01-01', borrowed: 500, borrowedOn: '2024-12-01' };
   assert.equal(status(c, D('2025-01-15')).remaining, 11);
